@@ -333,7 +333,13 @@ const loadCompleted = (num) => { if (!num || num === '0000') return new Set(); t
 const saveCompleted = (num, s) => { if (!num || num === '0000') return; localStorage.setItem(getCompletedKey(num), JSON.stringify([...s])); };
 
 // Campos del directorio nuevo del CPG (pagos.cpg.org.gt) que se guardan en la sesión
-const cpgExtra = (d = {}) => ({ activoHasta: d.activo_hasta || '', carrera: d.carrera || '', estadoCpg: d.estado_cpg || '' });
+// statusCheckedAt: cuándo se confirmó el estatus con el CPG en vivo (0 si vino del respaldo).
+const cpgExtra = (d = {}) => ({ activoHasta: d.activo_hasta || '', carrera: d.carrera || '', estadoCpg: d.estado_cpg || '', statusCheckedAt: d.desactualizado ? 0 : Date.now() });
+
+// Cada cuánto se vuelve a confirmar el estatus al abrir el aula: los inactivos (que pueden
+// haber pagado recién) como máximo una vez al día; los activos cada 30 días.
+const STATUS_TTL_ACTIVO_MS = 30 * 24 * 60 * 60 * 1000;
+const STATUS_TTL_INACTIVO_MS = 24 * 60 * 60 * 1000;
 
 async function consultarColegiado(id) {
   const res = await fetch(EDGE_URL, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ id: String(id).trim() }) });
@@ -1658,17 +1664,24 @@ export default function App() {
     return () => document.removeEventListener('mousedown', handler);
   }, [showProfile]);
 
-  // Auto-enriquecer datos CPG si la sesión guardada no los tiene (sesión anterior al fix)
+  // Revalidar con el CPG el estatus guardado en la sesión (y completar datos que falten).
+  // Se hace al abrir el aula, solo si el estatus está vencido: inactivos una vez al día,
+  // activos cada 30 días. Así un colegiado que acaba de pagar se corrige solo, sin
+  // consultas masivas al CPG.
   useEffect(() => {
     if (!sessionUser || sessionUser.isGuest || sessionUser.collegiateNumber === '100000') return;
-    // Re-consultar al CPG si faltan los datos del directorio (sesiones anteriores al cambio a pagos.cpg.org.gt)
+    const ttl = sessionUser.status === 'ACTIVO' ? STATUS_TTL_ACTIVO_MS : STATUS_TTL_INACTIVO_MS;
+    const vigente = Date.now() - Number(sessionUser.statusCheckedAt || 0) < ttl;
     const hasAll = sessionUser.activoHasta && sessionUser.carrera;
-    if (hasAll) return;
+    if (vigente && hasAll) return;
     const enrich = async () => {
       try {
         const data = await consultarColegiado(sessionUser.collegiateNumber);
         const updated = {
           ...sessionUser,
+          // El estatus también se actualiza (antes solo se completaban los datos y el
+          // perfil podía mostrar INACTIVO con "Activo hasta" vigente).
+          ...(data.estatus ? { status: data.estatus } : {}),
           fechaColegiacion: data.fecha_colegiacion || '',
           ultimoPago: data.ultimo_pago || '',
           cuotaCongreso: data.cuota_congreso || '',
@@ -1810,8 +1823,8 @@ export default function App() {
               const nombre = profile?.name || ssoNombre;
               // Preservar datos CPG si ya existían en la sesión guardada
               let prevCpg = {};
-              try { const prev = JSON.parse(localStorage.getItem('cpg_session') || '{}'); if (prev.collegiateNumber === ssoColegiado) prevCpg = { status: prev.status, fechaColegiacion: prev.fechaColegiacion, ultimoPago: prev.ultimoPago, cuotaCongreso: prev.cuotaCongreso, activoHasta: prev.activoHasta, carrera: prev.carrera, estadoCpg: prev.estadoCpg }; } catch {}
-              const user = { name: nombre, collegiateNumber: ssoColegiado, isGuest: false, email: session.user.email, status: prevCpg.status || '', fechaColegiacion: prevCpg.fechaColegiacion || '', ultimoPago: prevCpg.ultimoPago || '', cuotaCongreso: prevCpg.cuotaCongreso || '', activoHasta: prevCpg.activoHasta || '', carrera: prevCpg.carrera || '', estadoCpg: prevCpg.estadoCpg || '' };
+              try { const prev = JSON.parse(localStorage.getItem('cpg_session') || '{}'); if (prev.collegiateNumber === ssoColegiado) prevCpg = { status: prev.status, fechaColegiacion: prev.fechaColegiacion, ultimoPago: prev.ultimoPago, cuotaCongreso: prev.cuotaCongreso, activoHasta: prev.activoHasta, carrera: prev.carrera, estadoCpg: prev.estadoCpg, statusCheckedAt: prev.statusCheckedAt }; } catch {}
+              const user = { name: nombre, collegiateNumber: ssoColegiado, isGuest: false, email: session.user.email, status: prevCpg.status || '', fechaColegiacion: prevCpg.fechaColegiacion || '', ultimoPago: prevCpg.ultimoPago || '', cuotaCongreso: prevCpg.cuotaCongreso || '', activoHasta: prevCpg.activoHasta || '', carrera: prevCpg.carrera || '', estadoCpg: prevCpg.estadoCpg || '', statusCheckedAt: prevCpg.statusCheckedAt || 0 };
               // Salvaguarda: NO sobrescribir el correo vinculado si ya existe otro registrado
               // para este colegiado (típicamente cuando un admin con cuenta institucional
               // navega entre apps llevando un sso_colegiado del usuario regular).
