@@ -3,7 +3,7 @@ import {
   Play, CheckCircle, XCircle, LogOut, Plus, Trash2, Award,
   ChevronLeft, ChevronDown, Lock, ExternalLink, X, CalendarDays, Eye, EyeOff,
   Download, Loader2, UserCheck, UserX, Edit2, Users, Radio, Wifi, Video,
-  Search, Mail, Shield, History, QrCode, KeyRound, Upload, Image, Type, Settings, Printer, RefreshCw, Copy, Clock
+  Search, Mail, Shield, History, QrCode, KeyRound, Upload, Image, Type, Settings, Printer, RefreshCw, Copy, Clock, Trophy
 } from 'lucide-react';
 import { supabase, SUPABASE_URL, SUPABASE_ANON_KEY, SSO_PARAM, pedirCodigoSSO, ssoListo } from './supabaseClient';
 import { createEmptyQuestions, normalizeLegacyQuizQuestions, parseQuizImport, validateCertificateQuiz } from './utils/quizImport';
@@ -7883,6 +7883,188 @@ function AuditLogViewer() {
 }
 
 // ── ADMIN DASHBOARD ───────────────────────────────
+// ── Ranking de participación (administradores) ────────────────────────────────
+// Los datos los calcula la función aulacaeduc.admin_ranking en el servidor, que solo
+// responde a administradores activos (incluye correo y teléfono).
+const RANKING_TABS = [
+  { key: 'r_total', label: 'General', desc: 'Sesiones en vivo + certificados (1 punto cada uno). Empate: más sesiones en vivo.' },
+  { key: 'r_live', label: 'En vivo', desc: 'Sesiones en vivo distintas a las que asistió (misma sesión y día cuenta una vez). Empate: más certificados.' },
+  { key: 'r_cert', label: 'Certificados', desc: 'Certificados emitidos (uno por video). Empate: más sesiones en vivo.' },
+];
+
+function rangoPeriodo(periodo, desde, hasta) {
+  const hoy = new Date();
+  const iso = (d) => `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
+  if (periodo === 'anio') return { desde: `${hoy.getFullYear()}-01-01`, hasta: null };
+  if (periodo === '12m') { const d = new Date(hoy); d.setFullYear(d.getFullYear() - 1); return { desde: iso(d), hasta: null }; }
+  if (periodo === 'rango') return { desde: desde || null, hasta: hasta || null };
+  return { desde: null, hasta: null };
+}
+
+function AdminRanking() {
+  const [rows, setRows] = useState([]);
+  const [loading, setLoading] = useState(false);
+  const [error, setError] = useState('');
+  const [tab, setTab] = useState('r_total');
+  const [periodo, setPeriodo] = useState('todo');
+  const [desde, setDesde] = useState('');
+  const [hasta, setHasta] = useState('');
+  const [limite, setLimite] = useState(50);
+  const [excluirAdmins, setExcluirAdmins] = useState(false);
+  const [busqueda, setBusqueda] = useState('');
+
+  const cargar = useCallback(async () => {
+    if (!supabase) return;
+    setLoading(true); setError('');
+    const r = rangoPeriodo(periodo, desde, hasta);
+    const { data, error: err } = await supabase.rpc('admin_ranking', {
+      p_desde: r.desde, p_hasta: r.hasta, p_limite: limite, p_excluir_admins: excluirAdmins,
+    });
+    if (err) { setError(err.message || 'No se pudo cargar el ranking.'); setRows([]); }
+    else setRows(data || []);
+    setLoading(false);
+  }, [periodo, desde, hasta, limite, excluirAdmins]);
+
+  useEffect(() => { if (periodo !== 'rango' || (desde && hasta)) cargar(); }, [cargar]);
+
+  const telefonoDudoso = (r) => !r.telefono || !validarTelefono(r.telefono, { colegiado: r.collegiate_number }).ok;
+  const lista = (key) => rows.filter(r => r[key] != null && r[key] <= limite).sort((a, b) => a[key] - b[key]);
+  const visibles = lista(tab).filter(r => {
+    const q = busqueda.trim().toLowerCase();
+    return !q || r.collegiate_number?.includes(q) || r.nombre?.toLowerCase().includes(q) || r.correo?.toLowerCase().includes(q);
+  });
+  const tabActual = RANKING_TABS.find(t => t.key === tab);
+
+  const exportar = () => {
+    const r = rangoPeriodo(periodo, desde, hasta);
+    const etiqueta = r.desde || r.hasta ? `${r.desde || 'inicio'} a ${r.hasta || 'hoy'}` : 'todo el historial';
+    const head = ['Posición', 'Nombre', 'Colegiado', 'Correo', 'Teléfono', 'Sesiones en vivo', 'Certificados', 'Total', 'Observación'];
+    const sheets = RANKING_TABS.map(t => ({
+      sheetName: t.label,
+      rows: [
+        [`Ranking — ${t.label} (top ${limite}, ${etiqueta}${excluirAdmins ? ', sin administradores' : ''})`],
+        [t.desc],
+        [],
+        head,
+        ...lista(t.key).map(x => [
+          x[t.key], x.nombre || '', x.collegiate_number, x.correo || '', x.telefono || '',
+          x.sesiones, x.certificados, x.total,
+          !x.telefono ? 'Sin teléfono (no ha registrado asistencia en vivo)' : (telefonoDudoso(x) ? 'Teléfono no válido' : ''),
+        ]),
+      ],
+    }));
+    const hoy = new Date().toISOString().slice(0, 10);
+    exportXLSXMultiSheet(sheets, `Ranking_Aula_Virtual_${hoy}.xlsx`);
+  };
+
+  const inputCls = 'bg-black border border-gray-700 rounded-lg px-3 py-2 text-white text-sm focus:border-amber-500 outline-none';
+  return (
+    <div className="p-6 space-y-4">
+      <div className="flex flex-wrap items-end gap-3">
+        <div>
+          <label className="block text-gray-400 text-xs mb-1 uppercase tracking-wider">Período</label>
+          <select value={periodo} onChange={e => setPeriodo(e.target.value)} className={inputCls}>
+            <option value="todo">Todo el historial</option>
+            <option value="anio">Este año</option>
+            <option value="12m">Últimos 12 meses</option>
+            <option value="rango">Rango de fechas</option>
+          </select>
+        </div>
+        {periodo === 'rango' && (<>
+          <div>
+            <label className="block text-gray-400 text-xs mb-1 uppercase tracking-wider">Desde</label>
+            <input type="date" value={desde} onChange={e => setDesde(e.target.value)} className={inputCls} />
+          </div>
+          <div>
+            <label className="block text-gray-400 text-xs mb-1 uppercase tracking-wider">Hasta</label>
+            <input type="date" value={hasta} onChange={e => setHasta(e.target.value)} className={inputCls} />
+          </div>
+        </>)}
+        <div>
+          <label className="block text-gray-400 text-xs mb-1 uppercase tracking-wider">Mostrar</label>
+          <select value={limite} onChange={e => setLimite(Number(e.target.value))} className={inputCls}>
+            {[10, 25, 50, 100].map(n => <option key={n} value={n}>Top {n}</option>)}
+          </select>
+        </div>
+        <label className="flex items-center gap-2 text-sm text-gray-300 pb-2 cursor-pointer">
+          <input type="checkbox" checked={excluirAdmins} onChange={e => setExcluirAdmins(e.target.checked)} className="accent-amber-500" />
+          Excluir administradores
+        </label>
+        <div className="flex gap-2 ml-auto">
+          <button type="button" onClick={cargar} disabled={loading} className="flex items-center gap-2 bg-gray-800 hover:bg-gray-700 disabled:opacity-50 text-white text-sm px-4 py-2 rounded-lg transition">
+            {loading ? <Loader2 size={16} className="animate-spin" /> : <RefreshCw size={16} />} Actualizar
+          </button>
+          <button type="button" onClick={exportar} disabled={loading || rows.length === 0} className="flex items-center gap-2 bg-emerald-600 hover:bg-emerald-700 disabled:opacity-50 text-white text-sm font-bold px-4 py-2 rounded-lg transition">
+            <Download size={16} /> Exportar Excel
+          </button>
+        </div>
+      </div>
+
+      <div className="flex flex-wrap items-center gap-2">
+        {RANKING_TABS.map(t => (
+          <button key={t.key} type="button" onClick={() => setTab(t.key)}
+            className={`px-4 py-2 rounded-lg text-sm font-semibold transition ${tab === t.key ? 'bg-amber-500 text-black' : 'bg-gray-800 text-gray-300 hover:bg-gray-700'}`}>
+            {t.label}
+          </button>
+        ))}
+        <div className="relative ml-auto">
+          <Search size={14} className="absolute left-3 top-1/2 -translate-y-1/2 text-gray-500" />
+          <input value={busqueda} onChange={e => setBusqueda(e.target.value)} placeholder="Buscar nombre, colegiado o correo" className={`${inputCls} pl-8 w-64`} />
+        </div>
+      </div>
+      <p className="text-xs text-gray-400">{tabActual?.desc} Se excluyen los números de prueba e invitado.</p>
+
+      {error && <div className="bg-red-900/30 border border-red-700 text-red-300 text-sm rounded-lg px-4 py-3">{error}</div>}
+
+      <div className="overflow-x-auto border border-gray-800 rounded-xl">
+        <table className="w-full min-w-[880px] text-sm">
+          <thead className="bg-gray-900 text-gray-400 text-xs uppercase tracking-wider">
+            <tr>
+              <th className="px-3 py-2 text-center">#</th>
+              <th className="px-3 py-2 text-left">Nombre</th>
+              <th className="px-3 py-2 text-center">Colegiado</th>
+              <th className="px-3 py-2 text-left">Correo</th>
+              <th className="px-3 py-2 text-center">Teléfono</th>
+              <th className={`px-3 py-2 text-center ${tab === 'r_live' ? 'text-amber-400' : ''}`}>En vivo</th>
+              <th className={`px-3 py-2 text-center ${tab === 'r_cert' ? 'text-amber-400' : ''}`}>Certificados</th>
+              <th className={`px-3 py-2 text-center ${tab === 'r_total' ? 'text-amber-400' : ''}`}>Total</th>
+            </tr>
+          </thead>
+          <tbody>
+            {loading && rows.length === 0 && (
+              <tr><td colSpan={8} className="px-3 py-8 text-center text-gray-400"><Loader2 size={18} className="animate-spin inline mr-2" />Calculando ranking…</td></tr>
+            )}
+            {!loading && visibles.length === 0 && !error && (
+              <tr><td colSpan={8} className="px-3 py-8 text-center text-gray-500">Sin resultados para este período.</td></tr>
+            )}
+            {visibles.map(r => {
+              const pos = r[tab];
+              const medalla = pos === 1 ? '🥇' : pos === 2 ? '🥈' : pos === 3 ? '🥉' : null;
+              const dudoso = telefonoDudoso(r);
+              return (
+                <tr key={r.collegiate_number} className="border-t border-gray-800 hover:bg-white/5">
+                  <td className="px-3 py-2 text-center font-bold text-white">{medalla || pos}</td>
+                  <td className="px-3 py-2 text-white">{r.nombre || '—'}</td>
+                  <td className="px-3 py-2 text-center font-mono text-gray-300">{r.collegiate_number}</td>
+                  <td className="px-3 py-2 text-gray-300 break-all">{r.correo || '—'}</td>
+                  <td className={`px-3 py-2 text-center font-mono ${dudoso ? 'text-amber-400' : 'text-gray-300'}`}
+                      title={!r.telefono ? 'No ha registrado asistencia en vivo' : (dudoso ? 'Teléfono no válido' : '')}>
+                    {r.telefono || '—'}{r.telefono && dudoso ? ' ⚠' : ''}
+                  </td>
+                  <td className={`px-3 py-2 text-center ${tab === 'r_live' ? 'text-amber-300 font-bold' : 'text-gray-300'}`}>{r.sesiones}</td>
+                  <td className={`px-3 py-2 text-center ${tab === 'r_cert' ? 'text-amber-300 font-bold' : 'text-gray-300'}`}>{r.certificados}</td>
+                  <td className={`px-3 py-2 text-center ${tab === 'r_total' ? 'text-amber-300 font-bold' : 'text-gray-300'}`}>{r.total}</td>
+                </tr>
+              );
+            })}
+          </tbody>
+        </table>
+      </div>
+      <p className="text-xs text-gray-500">⚠ Teléfono no válido (p. ej. el número de colegiado). La lista contiene datos personales: compártela con cuidado.</p>
+    </div>
+  );
+}
+
 function AdminDashboard({ videos, viewCounts, totalViews, activities, liveSession, onSaveLiveSession, onVideosChange, onActivitiesChange, onGenerateCertificate, certTemplate, onSaveCertConfig, siteLogos, onSaveSiteLogos, homepagePromo, onSaveHomepagePromo, adminRole, commissions = [], currentAdminEmail = '', onNavButtonsChange = null }) {
   const [editingVideo, setEditingVideo] = useState(null);
   const [manualCertVideo, setManualCertVideo] = useState(null);
@@ -7906,6 +8088,7 @@ function AdminDashboard({ videos, viewCounts, totalViews, activities, liveSessio
   const volunteerSectionRef = useRef(null);
   const [showAuditLogSection, setShowAuditLogSection] = useState(false);
   const [showStatsReportSection, setShowStatsReportSection] = useState(false);
+  const [showRankingSection, setShowRankingSection] = useState(false);
   const [showBulkCert, setShowBulkCert] = useState(false);
   const [showAttendanceReport, setShowAttendanceReport] = useState(false);
   const [showCommissionsSection, setShowCommissionsSection] = useState(false);
@@ -8804,6 +8987,21 @@ function AdminDashboard({ videos, viewCounts, totalViews, activities, liveSessio
         )}
       </div>
       )}
+
+      {/* ── RANKING DE PARTICIPACIÓN (administradores) ── */}
+      <div className="bg-[#1b1b1b] border border-gray-800 rounded-2xl mb-6 overflow-hidden">
+        <button type="button" onClick={() => setShowRankingSection(v => !v)} className="w-full flex items-center justify-between px-6 py-4 hover:bg-white/5 transition">
+          <div className="flex items-center gap-3">
+            <div className="bg-gradient-to-br from-amber-400 to-orange-600 p-2 rounded-lg shadow-lg shadow-amber-900/30"><Trophy size={18} className="text-white" /></div>
+            <div className="text-left">
+              <h2 className="text-xl font-bold text-white">Ranking de participación</h2>
+              <p className="text-xs text-gray-400">Personas más activas: sesiones en vivo, certificados y general, con datos de contacto</p>
+            </div>
+          </div>
+          <span className="text-gray-400 text-lg">{showRankingSection ? '▲' : '▼'}</span>
+        </button>
+        {showRankingSection && <div className="border-t border-gray-800"><AdminRanking /></div>}
+      </div>
 
       {/* ── INFORME DE ESTADÍSTICAS DE USO (solo Super Admin) ── */}
       {adminRole === 'super_admin' && (
