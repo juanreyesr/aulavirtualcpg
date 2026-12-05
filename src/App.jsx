@@ -341,6 +341,30 @@ const cpgExtra = (d = {}) => ({ activoHasta: d.activo_hasta || '', carrera: d.ca
 const STATUS_TTL_ACTIVO_MS = 30 * 24 * 60 * 60 * 1000;
 const STATUS_TTL_INACTIVO_MS = 24 * 60 * 60 * 1000;
 
+// Valida el teléfono de la asistencia en vivo. Guatemala: 8 dígitos que empiezan en 2-7
+// (acepta +502). En el extranjero: 7 a 15 dígitos con código de país. Rechaza el número
+// de colegiado escrito en lugar del teléfono. Devuelve el teléfono normalizado.
+function validarTelefono(raw, { colegiado = '', abroad = false } = {}) {
+  const texto = String(raw || '').trim();
+  const digits = texto.replace(/\D/g, '');
+  if (!digits) return { ok: false, msg: 'Ingresa tu número de teléfono.' };
+  const numColegiado = String(colegiado || '').replace(/\D/g, '');
+  if (numColegiado && (digits === numColegiado || digits === '502' + numColegiado)) {
+    return { ok: false, msg: 'Ese es tu número de colegiado. Ingresa tu número de teléfono.' };
+  }
+  if (abroad) {
+    if (digits.length < 7 || digits.length > 15) {
+      return { ok: false, msg: 'Ingresa un teléfono válido con código de país (ej. +1 555 123 4567).' };
+    }
+    return { ok: true, value: (texto.startsWith('+') ? '+' : '') + digits };
+  }
+  const local = digits.length === 11 && digits.startsWith('502') ? digits.slice(3) : digits;
+  if (local.length !== 8) return { ok: false, msg: 'El teléfono debe tener 8 dígitos (ej. 5555-1234).' };
+  if (!/^[2-7]/.test(local)) return { ok: false, msg: 'Número no válido: en Guatemala los teléfonos empiezan con 2, 3, 4, 5, 6 o 7.' };
+  if (/^(\d)\1{7}$/.test(local) || local === '12345678') return { ok: false, msg: 'Ingresa un número de teléfono real.' };
+  return { ok: true, value: `${local.slice(0, 4)}-${local.slice(4)}` };
+}
+
 async function consultarColegiado(id) {
   const res = await fetch(EDGE_URL, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ id: String(id).trim() }) });
   const data = await res.json();
@@ -4787,7 +4811,8 @@ function LiveSessionView({ session, onBack, sessionUser, onRegisterAttendance })
           setAttForm(prev => ({
             ...prev,
             email: prev.email || row.email || '',
-            phone: prev.phone || row.phone || '',
+            // No se precarga un teléfono guardado que no sea válido (p. ej. el número de colegiado)
+            phone: prev.phone || (validarTelefono(row.phone, { colegiado: sessionUser.collegiateNumber, abroad: !!(prev.country || row.country) }).ok ? row.phone : ''),
             department: prev.department || row.department || '',
             country: prev.country || row.country || '',
             abroad: !!(prev.country || row.country),
@@ -4804,12 +4829,13 @@ function LiveSessionView({ session, onBack, sessionUser, onRegisterAttendance })
     } else if (!attForm.department) {
       setAttError('Selecciona tu departamento.'); return;
     }
-    if (!attForm.phone.trim()) { setAttError('Ingresa tu número de teléfono.'); return; }
+    const tel = validarTelefono(attForm.phone, { colegiado: sessionUser?.collegiateNumber, abroad: attForm.abroad });
+    if (!tel.ok) { setAttError(tel.msg); return; }
     setAttError(''); setSaving(true);
     const result = await onRegisterAttendance({
       email: attForm.email,
       department: attForm.abroad ? '' : attForm.department,
-      phone: attForm.phone.trim(),
+      phone: tel.value,
       country: attForm.abroad ? attForm.country.trim() : '',
     });
     setSaving(false);
@@ -4873,7 +4899,8 @@ function LiveSessionView({ session, onBack, sessionUser, onRegisterAttendance })
 
               <div>
                 <label className="block text-gray-400 text-xs mb-1 uppercase tracking-wider">Teléfono <span className="text-red-400">*</span></label>
-                <input type="tel" value={attForm.phone} onChange={e => { setAttForm({ ...attForm, phone: e.target.value }); setAttError(''); }} className="w-full bg-black border border-gray-700 rounded-lg p-2.5 text-white text-sm focus:border-blue-500 outline-none" placeholder="Ej. 5555-1234" />
+                <input type="tel" value={attForm.phone} onChange={e => { setAttForm({ ...attForm, phone: e.target.value }); setAttError(''); }} inputMode="tel" autoComplete="tel" className="w-full bg-black border border-gray-700 rounded-lg p-2.5 text-white text-sm focus:border-blue-500 outline-none" placeholder={attForm.abroad ? 'Ej. +1 555 123 4567' : 'Ej. 5555-1234'} />
+                <p className="text-gray-500 text-xs mt-1">{attForm.abroad ? 'Incluye el código de país.' : 'Número de teléfono de 8 dígitos. No escribas tu número de colegiado.'}</p>
               </div>
             </div>
 
